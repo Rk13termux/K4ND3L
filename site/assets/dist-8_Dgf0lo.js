@@ -1,0 +1,42 @@
+import {
+    i as e
+} from "./rolldown-runtime-Dd_uD5pT.js";
+import {
+    n as t,
+    t as n
+} from "./jsx-runtime-BpzPEenQ.js";
+import {
+    t as r
+} from "./dist-DyDh62_g.js";
+var i = e(t(), 1),
+    a = n(),
+    o = Object.defineProperty,
+    s = (e, t) => o(e, `name`, {
+        value: t,
+        configurable: !0
+    }),
+    c = Object.freeze({
+        position: `absolute`,
+        border: 0,
+        width: 1,
+        height: 1,
+        padding: 0,
+        margin: -1,
+        overflow: `hidden`,
+        clip: `rect(0, 0, 0, 0)`,
+        whiteSpace: `nowrap`,
+        wordWrap: `normal`
+    }),
+    l = i.forwardRef(s(function(e, t) {
+        return (0, a.jsx)(r.span, {
+            ...e,
+            ref: t,
+            style: {
+                ...c,
+                ...e.style
+            }
+        })
+    }, `VisuallyHidden`));
+export {
+    c as n, l as t
+};

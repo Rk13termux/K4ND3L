@@ -1,0 +1,46 @@
+import {
+    i as e
+} from "./rolldown-runtime-Dd_uD5pT.js";
+import {
+    n as t
+} from "./jsx-runtime-BpzPEenQ.js";
+import {
+    a as n
+} from "./createServerFn-1WoW48TW.js";
+import {
+    E as r
+} from "./link-7VJ9-hJf.js";
+import {
+    t as i
+} from "./useSelector-DZeiFFIE.js";
+import {
+    t as a
+} from "./useRouter-BKyEUoUu.js";
+import {
+    n as o,
+    t as s
+} from "./matchContext-ClYUHoig.js";
+var c = e(t(), 1),
+    l = {};
+
+function u(e, t) {
+    let n = c.useRef();
+    return i => {
+        let a = e?.select ? e.select(i) : i;
+        return e?.structuralSharing ?? t.options.defaultStructuralSharing ? n.current = r(n.current, a) : a
+    }
+}
+
+function d(e) {
+    let t = a(),
+        r = c.useContext(e.from ? s : o),
+        d = e.from ?? r,
+        f = t.stores.getMatchStore(d),
+        p = u(e, t),
+        m = i(f, e => e ? p(e) : l);
+    if (m !== l) return m;
+    (e.shouldThrow ?? !0) && n()
+}
+export {
+    u as n, d as t
+};
