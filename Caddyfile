@@ -50,5 +50,9 @@
 	@ea path /ea/*
 	reverse_proxy @ea http://127.0.0.1:8100
 
+	# Proxy API routes al bridge Node.js
+	@apipath path /api/*
+	reverse_proxy @apipath http://127.0.0.1:8100
+
 	file_server
 }

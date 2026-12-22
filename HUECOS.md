@@ -72,3 +72,80 @@ Quedan 5 huecos. Cada uno: por qué sigue abierto, método de sonda y evidencia 
 | `digits` (`:160`, tabla `:229`) | No existe `digits`; se usa `pricescale = 10**digits`, `minmov` | `AGENTS.md:31-34` |
 | `defaultHistoryLimit` (`:133`, tabla `:227`) | No existe `defaultHistoryLimit` para adapter propio | `AGENTS.md:34` |
 | Default de `historyPageSize` (`:141`, tabla `:232`) | Es el límite real de paginación; usar 300 | `AGENTS.md:35` |
+
+## Hueco 0 — Contrato congelado de los probes (ETAPA 3)
+
+Estado: **CONGELADO** — extraído literalmente de `web/probe-adapter.js` y `web/probe-exec.js` (etapas 1-2). Estos son los métodos, firmas y eventos exactos que el adapter de producción debe replicar. No se modifica sin actualizar también los probes y el HUECOS.md.
+
+### Adaptador de datos (probe-adapter.js)
+
+**Métodos y firmas:**
+
+- `fetchHistory(symbol: string, timeframe: string, count: number) => Promise<Bar[]>` — loguea `#n ADAPTER:fetchHistory symbol timeframe count`
+- `fetchHistoryBefore(symbol: string, timeframe: string, before: number, count: number) => Promise<Bar[]>` — tercer argumento es timestamp en ms, cuarto es count; loguea `#n ADAPTER:fetchHistoryBefore symbol timeframe before count`
+- `resolveSymbol(symbol: string) => SymbolInfo` — recibe string, devuelve objeto con campos AGENTS (`symbol`, `ticker`, `name`, `description`, `listed_exchange`, `type`, `timezone: "UTC"`, `session: "0000-2400:1234567"`, `pricescale: 10**digits`, `minmov: 1`, `currency_code: "USD"`, `logo_urls: {}`) + campos internos (`exchange: "SYNTH"`, `timeZone: "UTC"`, `sessions: [{start: "00:00", end: "23:59"}]`, `minTick: 1/10**digits`, `pricePrecision: digits`, `basePrice`, `priceSteps: [{from: 0, step: 0.00001}]`, `contractMultiplier: 100000`, `volumeUnit: 0.01`)
+- `searchSymbols(query: string, opts: {limit?: number}) => SymbolInfo[]` — loguea `#n ADAPTER:searchSymbols query opts`, usa `opts?.limit ?? 20`
+- `subscribeQuotes(symbols: string[], cb: (tick) => void) => unsubscribe` — no-op, loguea `#n ADAPTER:subscribeQuotes symbols typeof cb`
+- `connect(config: {symbol: string, timeframe: string, historyLimit?: number, historyPageSize?: number}) => Promise<void>` — loguea `#n ADAPTER:connect config`, inicia emisión de velas cada segundo, emite `connectionChange` (connected/disconnected)
+- `disconnect() => Promise<void>` — loguea `#n ADAPTER:disconnect`, para emisión
+- `on(type: string, handler: (event: {type, data, timestamp}) => void) => void` — loguea `#n ADAPTER:on type`, registra listener
+- `off(type: string, handler: (event: {type, data, timestamp}) => void) => void` — loguea `#n ADAPTER:off type`, elimina listener
+- `emit(type: string, data) => void` — loguea `#n ADAPTER:emit type data`, emite a todos los listeners
+
+**Eventos emitidos (con payload):**
+
+- `bar {bar: {time, open, high, low, close, volume}, closed: boolean}` — cada segundo, última vela con `closed: false`, anterior con `closed: true`
+- `connectionChange {state: "connected" | "disconnected", timestamp}` — al conectar/desconectar
+- `error {message: string}` — en caso de fallo
+
+**Datos sintéticos:** deterministas por hash(symbol) + sin(time); `timeframeMs` soporta `m/h/d/w`; default 5m (300000 ms) si formato no reconocido.
+
+### Adapter de ejecución (probe-exec.js)
+
+**Métodos y firmas:**
+
+- `connect(config) => Promise<void>` — loguea `#n EXEC:connect config`
+- `disconnect() => void` — loguea `#n EXEC:disconnect`
+- `setMultiplier(m: number, symbol: string) => void` — loguea `#n EXEC:setMultiplier multiplier symbol`
+- `placeOrder(order: {clientOrderId?, symbol?, side?, type?, volume?, price?, sl?, tp?, comment?}, meta: {clientOrderId?, symbol?}) => Promise<{orderId: string}>` — asíncrona 300 ms, devuelve `{orderId}`; `clientOrderId` se genera si no viene en meta; loguea `#n EXEC:placeOrder order meta`
+- `cancelOrder(orderId: string) => void` — loguea `#n EXEC:cancelOrder orderId`
+- `modifyOrder(orderId: string, newPrice: number, newQuantity?: number) => void` — loguea `#n EXEC:modifyOrder orderId newPrice newQuantity`
+- `modifyPosition(positionId: string, newPrice: number, newQuantity: number) => void` — loguea `#n EXEC:modifyPosition positionId newPrice newQuantity`
+- `closePosition(positionId: string) => void` — loguea `#n EXEC:closePosition positionId`
+- `reversePosition(positionData: object) => void` — loguea `#n EXEC:reversePosition positionData`
+- `placeBracket(order, meta) => void` — loguea `#n EXEC:placeBracket order meta`
+- `getPositions() => Promise<{id, symbol, side, quantity, entryPrice}[]>` — loguea `#n EXEC:getPositions`, devuelve `[]`
+- `getOrders() => Promise{id, symbol, side, type, price, quantity}[]` — loguea `#n EXEC:getOrders`, devuelve `[]`
+- `getAccount() => Promise{balance, equity, freeMargin} | null` — loguea `#n EXEC:getAccount`, devuelve `null`
+- `getBidAsk() => {bid: number, ask: number}` — loguea `#n EXEC:getBidAsk`, devuelve `{bid: 1.1, ask: 1.1002}`
+
+**Eventos de qi (suscritos vía `on`):**
+
+- `orders` — el adapter emite esta tipo y el chart lo consume
+- `positions` — el adapter emite esta tipo y el chart lo consume
+- `error` — el adapter emite esta tipo con `{message, code?, command?, clientOrderId?}`
+- `fill` — el adapter emite esta tipo con `{orderId, quantity, price, timestamp}`
+- `account` — el adapter emite esta tipo con `{balance, equity, freeMargin}`
+- `marginCall` — el adapter emite esta tipo con `{marginLevel}`
+
+**Métodos `on`/`off`/`emit`:**
+
+- `on(event: string, handler: (event: {type, data, timestamp}) => void) => void` — para qi: suscribe `orders|positions|error|fill|account|marginCall`
+- `off(event: string, handler: (event: {type, data, timestamp}) => void) => void` — para qi: da de baja el listener
+- `emit(event: string, data) => void` — para qi: publica el evento a los listeners suscritos
+
+### boot.ts
+
+- `window.__tc = host.getChart()` — expone el chart para la consola
+- `window.__emit = (n: string, p: any) => exec.emit(n, p)` — función de ayuda desde la consola
+- `chart.connectExecution(exec, {brackets: 'place'})` — conexión manual de ejecución, exige `features.trading: true`
+- `historyPageSize: 300` — límite real de paginación
+
+### Criterio de aceptación (frozen contract)
+
+- fetchHistory/fetchHistoryBefore logs contienen `#n`, nombre, 3-4 argumentos en orden
+- resolveSymbol devuelve object con priceSteps, contractMultiplier, volumeUser tal cual
+- connect(config) emite connectionChange + empieza velas cada segundo
+- on/off/emit en adapter data y adapter ejecución siguen el patrón `#n ADAPTER/EXEC:nombre args`
+- placeOrder devuelve {orderId} tras 300 ms simulados
+- Ningún método inventa firmas o argumentos; todos coinciden con los probes

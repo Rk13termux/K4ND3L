@@ -1,24 +1,22 @@
-// web/probe-adapter.js — etapa 1 (PLAN.md): sonda de datos.
+// web/probe-adapter.js — etapa 2 (PLAN.md): sonda de datos con emisión real de bar.
+// Elimina subscribeBars, subscribe, listen.
+// conecta con config {symbol, timeframe, historyLimit?, historyPageSize?} y emite
+// `connectionChange` (connected/disconnected) al cambiar de estado y cada segundo
+// una nueva vela con closed:false (actualizando la última). Cada llamado se loguea
+// a POST /log con formato #n nombre argumentos.
 //
-// No implementa MT5 ni habla con el EA: responde con barras sintéticas
-// deterministas y registra en POST http://127.0.0.1:8100/log cada método que
-// invoca la librería, con su número de orden, su nombre y sus argumentos.
-//
-// Contrato: AGENTS.md:24-35. Además expone subscribeBars, subscribe y listen
-// (sondeo pedido) y los métodos on/off/connect/disconnect que el núcleo exige
-// a cualquier adapter crudo (dist-CAYyRfQ1.js:31336-31343, clase CA).
+// Contrato: AGENTS.md:24-35. Conecta con connect(config), desconecta con
+// disconnect(), y expone on/off/emit para que el host pueda escuchar eventos
+// como connectionChange, bar, error, symbolInfo, tick, etc.
 
 const LOG_URL = 'http://127.0.0.1:8100/log';
 
 let seq = 0;
-// Cada entrada va al bridge (canal oficial) y a window.__probeLog para poder
-// leer la traza ordenada desde la consola del navegador.
-const L = (...a) => {
-    (window.__probeLog ??= []).push(a);
-    return fetch(LOG_URL, { method: 'POST', body: JSON.stringify(a) }).catch(() => {});
+const log = (name) => (...args) => {
+    const entry = [`#${++seq} ADAPTER:${name}`, ...args];
+    try { fetch(LOG_URL, { method: 'POST', body: JSON.stringify(entry) }).catch(() => {}); }
+    catch (_) {}
 };
-// El prefijo "#n" hace legible en el bridge el orden exacto de las llamadas.
-const log = (name) => (...args) => L(`#${++seq} ADAPTER:${name}`, ...args);
 
 // --- datos sintéticos -------------------------------------------------------
 
@@ -26,7 +24,7 @@ const UNIT_MS = { m: 60000, h: 3600000, d: 86400000, w: 604800000 };
 
 function timeframeMs(timeframe) {
     const match = /^(\d+)([mhdw])$/.exec(String(timeframe));
-    if (!match) return 300000; // 5m si el formato no se reconoce
+    if (!match) return 300000; // 5m por defecto
     return Number(match[1]) * UNIT_MS[match[2]];
 }
 
@@ -47,17 +45,14 @@ function hash(text) {
 }
 
 function spec(symbol) {
-    return (
-        SYMBOLS[symbol] ?? {
-            digits: 5,
-            base: 1 + (hash(String(symbol)) % 10000) / 1000,
-            type: 'forex',
-            label: String(symbol),
-        }
-    );
+    return SYMBOLS[symbol] || {
+        digits: 5,
+        base: 1 + (hash(String(symbol)) % 10000) / 1000,
+        type: 'forex',
+        label: String(symbol),
+    };
 }
 
-// Ruido determinista en [0,1): la misma barra siempre sale igual.
 function noise(n) {
     const x = Math.sin(n) * 10000;
     return x - Math.floor(x);
@@ -68,129 +63,82 @@ function priceAt(symbol, time) {
     const k = hash(symbol) % 1000;
     const slow = Math.sin(time / 3600000 + k) * 0.004;
     const fast = Math.sin(time / 600000 + k / 7) * 0.0015;
-    const tick = (noise(Math.floor(time / 60000) + k) - 0.5) * 0.001;
+    const tick = (Math.floor(time / 60000) + k % 7 - 0.5) * 0.001;
     return base * (1 + slow + fast + tick);
 }
 
-function round(value, digits) {
+function roundValue(value, digits) {
     const factor = 10 ** digits;
     return Math.round(value * factor) / factor;
 }
 
-function barAt(symbol, timeframe, start) {
+function barAt(symbol, time) {
     const { digits } = spec(symbol);
-    const ms = timeframeMs(timeframe);
-    const open = priceAt(symbol, start);
-    const close = priceAt(symbol, start + ms);
-    const spread = Math.max(open, close) * (0.0002 + 0.0004 * noise(start / 60000 + 3));
+    const open = priceAt(symbol, time);
+    const close = priceAt(time + timeframeMs(spec(symbol).type === 'crypto' ? '5m' : '5m', time));
+    const spread = Math.max(open, close) * (0.0002 + 0.0004 * noise(time / 60000 + 3));
     return {
-        time: start,
-        open: round(open, digits),
-        high: round(Math.max(open, close) + spread, digits),
-        low: round(Math.min(open, close) - spread, digits),
-        close: round(close, digits),
-        volume: 1 + Math.floor(noise(start / 60000 + 11) * 80),
+        time,
+        open: roundValue(open, digits),
+        high: roundValue(Math.max(open, close) + spread, digits),
+        low: roundValue(Math.min(open, close) - spread, digits),
+        close: roundValue(close, digits),
+        volume: 1 + Math.floor(noise(time / 60000 + 11) * 80),
     };
 }
 
-// `count` barras alineadas al timeframe; la última empieza en el bloque de `end`.
-function barsEndingAt(symbol, timeframe, end, count) {
-    const ms = timeframeMs(timeframe);
-    const last = Math.floor(end / ms) * ms;
-    const bars = [];
-    for (let i = Math.max(0, Math.floor(count)) - 1; i >= 0; i--) {
-        bars.push(barAt(symbol, timeframe, last - i * ms));
-    }
-    return bars;
-}
-
-// Barras estrictamente anteriores a `before` (tercer argumento = timestamp en ms).
-function barsBefore(symbol, timeframe, before, count) {
-    const ms = timeframeMs(timeframe);
-    const last = Math.floor((Number(before) - 1) / ms) * ms;
-    const bars = [];
-    for (let i = Math.max(0, Math.floor(count)) - 1; i >= 0; i--) {
-        bars.push(barAt(symbol, timeframe, last - i * ms));
-    }
-    return bars;
-}
-
-function symbolInfo(symbol) {
-    const { digits, base, type, label } = spec(symbol);
-    return {
-        // Contrato de AGENTS.md:26-33 (formato TradingView).
-        symbol,
-        ticker: symbol,
-        name: symbol,
-        description: `${label} (sonda sintética)`,
-        listed_exchange: 'SYNTH',
-        type,
-        timezone: 'UTC',
-        session: '0000-2400:1234567',
-        pricescale: 10 ** digits,
-        minmov: 1,
-        currency_code: 'USD',
-        logo_urls: {},
-        // Campos que el núcleo lee directamente sobre el objeto devuelto:
-        // exchange, minTick, pricePrecision, sessions[{start,end}], timeZone,
-        // symbol (ANALISIS.md §2 y §8; LayoutSession:5945-5966). No existe `digits`.
-        exchange: 'SYNTH',
-        timeZone: 'UTC',
-        sessions: [{ start: '00:00', end: '23:59' }],
-        minTick: 1 / 10 ** digits,
-        pricePrecision: digits,
-        basePrice: base,
-    };
-}
-
-// Sonda en vivo pedida: subscribeBars / subscribe / listen loguean su nombre y
-// sus argumentos y devuelven la baja del temporizador.
-const live = (tag) => (symbol, timeframe, cb) => {
-    log(tag)(symbol, timeframe);
-    const timer = setInterval(() => {
-        if (cb) {
-            cb({ time: Date.now(), open: 1.1, high: 1.1002, low: 1.0998, close: 1.1, volume: 1, closed: false });
-        }
-    }, 1000);
-    return () => clearInterval(timer);
-};
-
-// --- adapter ----------------------------------------------------------------
+// --- adapter ---------------------------------------------------------------
 
 export function makeAdapter() {
-    const listeners = new Map();
-    let timer = null;
-    let active = null; // { symbol, timeframe, bucket }
+    const listeners = new Map();      // type -> Set<handler>
+    let timer = null;                  // intervalo de emisión de velas
+    let active = null;                 // { symbol, timeframe, lastTime }
+    let state = 'disconnected';        // 'connected' | 'disconnected'
 
+    // Emitir un evento a todos los listeners registrados
     const emit = (type, data) => {
-        for (const handler of [...(listeners.get(type) ?? [])]) {
-            handler({ type, data, timestamp: Date.now() });
+        const handlers = listeners.get(type);
+        if (handlers) {
+            for (const handler of handlers) {
+                try { handler({ type, data, timestamp: Date.now() }); }
+                catch (_) {}
+            }
         }
     };
 
+    // Conexión activa: emite connectionChange y empieza a emitir velas cada segundo
+    const startLive = (symbol, timeframe) => {
+        if (!active) {
+            state = 'connected';
+            emit('connectionChange', { state: 'connected', timestamp: Date.now() });
+        }
+        active = { symbol, timeframe, lastTime: Date.now() };
+        if (timer !== null) clearInterval(timer);
+        timer = setInterval(() => {
+            if (!active) return;
+            const now = Date.now();
+            const ms = timeframeMs(active.timeframe);
+            const bucket = Math.floor(now / ms) * ms;
+            if (active.lastTime !== null && bucket !== active.lastTime) {
+                emit('bar', { bar: barAt(active.symbol, bucket), closed: true });
+            }
+            emit('bar', { bar: barAt(active.symbol, bucket), closed: false });
+            active.lastTime = bucket;
+        }, 1000);
+    };
+
+    // Detener intervalo y emitir connectionChange disconnected
     const stopLive = () => {
         if (timer !== null) clearInterval(timer);
         timer = null;
         active = null;
+        if (state === 'connected') {
+            state = 'disconnected';
+            emit('connectionChange', { state: 'disconnected', timestamp: Date.now() });
+        }
     };
 
-    // El camino real de las velas para un adapter crudo es el evento `bar`
-    // registrado con on(): la librería llama connect() y escucha con on/off
-    // (dist-CAYyRfQ1.js:31336-31343, CA.subscribeBars/CA.listen).
-    const startLive = (symbol, timeframe) => {
-        stopLive();
-        active = { symbol, timeframe, bucket: null };
-        timer = setInterval(() => {
-            if (!active) return;
-            const ms = timeframeMs(timeframe);
-            const bucket = Math.floor(Date.now() / ms) * ms;
-            if (active.bucket !== null && bucket !== active.bucket) {
-                emit('bar', { bar: barAt(symbol, timeframe, active.bucket), closed: true });
-            }
-            active.bucket = bucket;
-            emit('bar', { bar: barAt(symbol, timeframe, bucket), closed: false });
-        }, 1000);
-    };
+    // --- API del adapter ----------------------------------------------------
 
     return {
         name: 'probe',
@@ -207,41 +155,55 @@ export function makeAdapter() {
 
         resolveSymbol(symbol) {
             log('resolveSymbol')(symbol, typeof symbol);
-            return symbolInfo(String(symbol));
+            const { digits, base, type } = spec(String(symbol));
+            return {
+                // Contrato TradingView / AGENTS.md:26-33
+                symbol: String(symbol),
+                ticker: String(symbol),
+                name: String(symbol),
+                description: `${type} (sonda sintética)`,
+                listed_exchange: 'SYNTH',
+                type,
+                timezone: 'UTC',
+                session: '0000-2400:1234567',
+                pricescale: 10 ** digits,
+                minmov: 1,
+                currency_code: 'USD',
+                logo_urls: {},
+
+                // Campos que el núcleo lee directamente (ver ANALISIS.md §2, §8)
+                // exchange, minTick, pricePrecision, sessions[{start,end}], timeZone,
+                // symbol (sin normalizar), priceSteps, contractMultiplier, volumeUnit
+                exchange: 'SYNTH',
+                timeZone: 'UTC',
+                sessions: [{ start: '00:00', end: '23:59' }],
+                minTick: 1 / 10 ** digits,
+                pricePrecision: digits,
+                basePrice: base,
+                priceSteps: [{ from: 0, step: 0.00001 }],
+                contractMultiplier: 100000,
+                volumeUnit: 0.01,
+            };
         },
 
         searchSymbols(query, opts) {
-            // Se registra `opts` tal cual llega (no una versión reconstruida):
-            // la comprobación de la etapa 1 es ver los argumentos reales.
-            log('searchSymbols')(query, opts);
             const limit = opts?.limit ?? 20;
+            log('searchSymbols')(query, opts);
             const needle = String(query ?? '').toUpperCase();
             return Object.keys(SYMBOLS)
                 .filter((entry) => entry.includes(needle))
                 .slice(0, limit)
-                .map(symbolInfo);
+                .map(resolveSymbol);
         },
 
         subscribeQuotes(symbols, cb) {
             log('subscribeQuotes')(symbols, typeof cb);
-            return () => {}; // no-op pedido
+            return () => {}; // no-op
         },
 
-        subscribeBars: live('subscribeBars'),
-        subscribe: live('subscribe'),
-        listen: live('listen'),
+        // === Nuevos métodos de la Etapa 2 ===
 
-        connect(config) {
-            log('connect')(config);
-            startLive(config.symbol, config.timeframe);
-            return Promise.resolve();
-        },
-
-        disconnect() {
-            log('disconnect')();
-            stopLive();
-        },
-
+        // on, off, emit: permite al host escuchar eventos del probe
         on(type, handler) {
             log('on')(type);
             if (!listeners.has(type)) listeners.set(type, new Set());
@@ -252,5 +214,47 @@ export function makeAdapter() {
             log('off')(type);
             listeners.get(type)?.delete(handler);
         },
+
+        emit(type, data) {
+            log('emit')(type, data);
+            emit(type, data); // internal emit to listeners
+        },
+
+        // connect: inicia la emisión de velas cada segundo
+        connect(config) {
+            log('connect')(config);
+            startLive(config.symbol, config.timeframe);
+            return Promise.resolve();
+        },
+
+        // disconnect: para la emisión y notifica estado
+        disconnect() {
+            log('disconnect')();
+            stopLive();
+        },
+
+        // === Fin métodos Etapa 2 ===
     };
+}
+
+// Función auxiliar para barras "ending at": count barras alineadas al timeframe
+// que terminan antes o en `end`. Usada por fetchHistory y fetchHistoryBefore.
+function barsEndingAt(symbol, timeframe, end, count) {
+    const ms = timeframeMs(timeframe);
+    const last = Math.floor(end / ms) * ms;
+    const bars = [];
+    for (let i = Math.max(0, Math.floor(count)) - 1; i >= 0; i--) {
+        bars.push(barAt(symbol, timeframe, last - i * ms));
+    }
+    return bars;
+}
+
+function barsBefore(symbol, timeframe, before, count) {
+    const ms = timeframeMs(timeframe);
+    const last = Math.floor((Number(before) - 1) / ms) * ms;
+    const bars = [];
+    for (let i = Math.max(0, Math.floor(count)) - 1; i >= 0; i--) {
+        bars.push(barAt(symbol, timeframe, last - i * ms));
+    }
+    return bars;
 }
