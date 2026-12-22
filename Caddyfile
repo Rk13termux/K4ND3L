@@ -1,0 +1,54 @@
+{
+	admin off
+}
+
+# Etapa 1 (PLAN.md): sirve la app de sondeo en :8080 y hace de proxy hacia el
+# bridge Fastify de 127.0.0.1:8100. Los archivos de site/ son solo lectura.
+:8080 {
+	root * /home/RK13/RK13/NEWWEBGRAFICO
+
+	log {
+		output stdout
+	}
+
+	# boot.ts se sirve tal cual (no hay paso de compilación en la etapa 1),
+	# así que .ts debe entregarse como JavaScript.
+	@js path *.js *.ts
+	header @js Content-Type "application/javascript; charset=utf-8"
+
+	# El volcado vive en site/assets/, así que /assets/* se reescribe a
+	# /site/assets/* (los imports relativos de los chunks siguen resolviendo).
+	# Excepciones: los dos archivos que se sirven desde web/ (ver abajo).
+	@siteassets {
+		path /assets/*
+		not path /assets/host.js /assets/indicatorSettingsTabs-bjinmvHs-BhChAHUR.js
+	}
+	rewrite @siteassets /site{http.request.uri.path}
+
+	# Archivos propios que se publican bajo /assets/ para conservar su URL y
+	# que sus imports relativos ("./LayoutSession-...js") resuelvan a site/assets/:
+	#  - host.js: copia del host con `export { Ff as Host }` (web/host.js)
+	#  - indicatorSettingsTabs: chunk ausente del volcado (01.sh no lo bajó),
+	#    descargado del origen tal cual.
+	# Comprobación: `cmp` contra web/<archivo>.
+	@fromweb path /assets/host.js /assets/indicatorSettingsTabs-bjinmvHs-BhChAHUR.js
+	root @fromweb /home/RK13/RK13/NEWWEBGRAFICO/web
+
+	@hostjs path /assets/host.js
+	rewrite @hostjs /host.js
+
+	@tabs path /assets/indicatorSettingsTabs-bjinmvHs-BhChAHUR.js
+	rewrite @tabs /indicatorSettingsTabs-bjinmvHs-BhChAHUR.js
+
+	@rootpath path /
+	redir @rootpath /web/ 302
+
+	# Proxy al bridge (AGENTS.md:46): /log y /ea/* conservan la ruta.
+	@logpath path /log*
+	reverse_proxy @logpath http://127.0.0.1:8100
+
+	@ea path /ea/*
+	reverse_proxy @ea http://127.0.0.1:8100
+
+	file_server
+}
