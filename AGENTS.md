@@ -1,7 +1,7 @@
-# Proyecto: chart TradeCampus en local con MT5
+# Proyecto: chart K4ND3L en local con MT5
 
 ## Objetivo
-Correr el gráfico de tradecampus.app en localhost con datos y órdenes de MetaTrader 5.
+Correr el gráfico de K4ND3L en localhost con datos y órdenes de MetaTrader 5.
 Deriv queda como fuente secundaria, no principal.
 
 ## Mapa
@@ -16,7 +16,7 @@ Deriv queda como fuente secundaria, no principal.
 1. Nunca editar `site/assets/*.js`. Son minificados. Solo copiar.
 2. Nunca renombrar identificadores minificados (`Ff`, `un`, `pp`).
 3. No sustituir la librería de gráficos. Es TradingView Charting Library empaquetada.
-4. Todo fetch va a `http://127.0.0.1:8100`. Nunca a tradecampus.app ni a Deriv.
+4. Todo fetch va a `http://127.0.0.1:8100`. Nunca a sitios externos ni a Deriv.
 5. Sin Supabase, sin sesión, sin server functions. Sesión falsa si hace falta.
 6. TypeScript solo en `web/` y `bridge/`. Nada de refactors cosméticos.
 7. Un cambio, un commit. Si no compila, no se commitea.

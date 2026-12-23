@@ -1,4 +1,4 @@
-# PLAN — Ejecución por etapas del chart TradeCampus con MT5
+# PLAN — Ejecución por etapas del chart K4ND3L con MT5
 
 Referencias: `ANALISIS.md` (reconocimiento), `AGENTS.md` (contrato verificado y correcciones).
 

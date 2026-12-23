@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
-  <title>TradeCampus</title>
-  <rect width="48" height="48" rx="8" fill="#000"/>
-  <path d="M7 15V7h8M33 41h8v-8" stroke="#2563eb" stroke-width="2"/>
-  <path d="M13 20v17M24 12v23M35 10v17" stroke="#2563eb" stroke-width="2"/>
-  <path d="M9 25h8v8H9zM31 14h8v9h-8z" fill="#2563eb"/>
-  <path d="M20 18h8v11h-8z" fill="#fff"/>
-</svg>

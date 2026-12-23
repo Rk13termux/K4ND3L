@@ -11,6 +11,9 @@
 		output stdout
 	}
 
+	# Desarrollo local: nunca cachear (HTML, JS, TS, JSON...)
+	header Cache-Control "no-store"
+
 	# boot.ts se sirve tal cual (no hay paso de compilación en la etapa 1),
 	# así que .ts debe entregarse como JavaScript.
 	@js path *.js *.ts
