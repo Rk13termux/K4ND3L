@@ -4,7 +4,10 @@
 
 import { Host } from '/assets/host.js';
 import { makeAdapter } from './probe-adapter.js';
+import { makeMt5Adapter } from './mt5-adapter.js?v=6';
 import { makeExec } from './probe-exec.js';
+import { makeMt5Exec } from './mt5-exec.js?v=8';
+import { initPositionsPanel } from './positions-panel.js?v=3';
 
 const LOG_URL = 'http://127.0.0.1:8100/log';
 let seq = 0;
@@ -17,16 +20,53 @@ const log = (name, ...args) => {
 const container = document.getElementById('chart');
 if (!container) throw new Error('falta <div id="chart" en index.html');
 
-const adapter = makeAdapter();
-const exec = makeExec();
+// Por defecto usa el adapter MT5 (bridge /api/*). ?src=probe mantiene la sonda.
+const useProbe = new URLSearchParams(window.location.search).get('src') === 'probe';
+const adapter = useProbe ? makeAdapter() : makeMt5Adapter();
+const exec = useProbe ? makeExec() : makeMt5Exec();
+
+// Restaurar el último símbolo/timeframe usado tras recargar la página
+const LAST_KEY = 'tc.lastChart';
+const loadLast = () => {
+    try { return JSON.parse(localStorage.getItem(LAST_KEY) || 'null'); } catch (_) { return null; }
+};
+const last = loadLast();
+const baseSymbols = ['EURUSD', 'GBPUSD', 'XAUUSD', 'BTCUSD'];
+
+// Leer los símbolos guardados en la watchlist nativa (localStorage 'tc.watchlist').
+// Si encuentra el formato antiguo (array simple), lo migra al formato del host:
+// {lists:[{id,name,symbols}], active}.
+const WL_KEY = 'tc.watchlist';
+const readSavedSymbols = () => {
+    try {
+        const raw = localStorage.getItem(WL_KEY);
+        if (!raw) return [];
+        const data = JSON.parse(raw);
+        if (Array.isArray(data)) {
+            localStorage.setItem(WL_KEY, JSON.stringify({
+                lists: [{ id: 'list-1', name: 'Watchlist', symbols: data }],
+                active: 'list-1',
+            }));
+            return data;
+        }
+        const list = data?.lists?.find((l) => l.id === data.active) || data?.lists?.[0];
+        return Array.isArray(list?.symbols) ? list.symbols : [];
+    } catch (_) {
+        return [];
+    }
+};
+
+const startSymbol = last?.symbol || 'EURUSD';
+const symbols = [...new Set([startSymbol, ...baseSymbols, ...readSavedSymbols()])];
 
 const options = {
     adapter,
-    symbols: ['EURUSD', 'GBPUSD', 'XAUUSD', 'BTCUSD'],
-    symbol: 'EURUSD',
-    timeframe: '5m',
+    symbols,
+    symbol: startSymbol,
+    timeframe: last?.timeframe || '5m',
     historyPageSize: 300, // AGENTS.md:35 — límite real de paginación
     chartOptions: { features: { trading: true } }, // AGENTS.md:38
+    watchlist: { persist: true, storageKey: 'tc.watchlist' }, // watchlist nativa persistente
 };
 
 log('options', Object.keys(options), options);
@@ -69,6 +109,21 @@ try {
 
 // window.__host permite inspeccionar el estado en la consola del navegador.
 window.__host = host;
+
+// Persistir el gráfico actual para restaurarlo al recargar
+setInterval(() => {
+    const s = host.state?.symbol;
+    const tf = host.state?.timeframe;
+    if (!s) return;
+    const cur = loadLast();
+    if (!cur || cur.symbol !== s || cur.timeframe !== tf) {
+        try { localStorage.setItem(LAST_KEY, JSON.stringify({ symbol: s, timeframe: tf })); } catch (_) {}
+    }
+}, 1000);
+
+// Panel de posiciones: SL/TP editables y cierre directo contra MT5.
+initPositionsPanel();
+
 log('ready', { symbol: host.state?.symbol, timeframe: host.state?.timeframe });
 
 // --- Driver de consola: placeOrderIntent y family ---

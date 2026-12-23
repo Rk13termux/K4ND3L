@@ -63,7 +63,7 @@ function priceAt(symbol, time) {
     const k = hash(symbol) % 1000;
     const slow = Math.sin(time / 3600000 + k) * 0.004;
     const fast = Math.sin(time / 600000 + k / 7) * 0.0015;
-    const tick = (Math.floor(time / 60000) + k % 7 - 0.5) * 0.001;
+    const tick = (noise(time / 60000 + (k % 7)) - 0.5) * 0.001;
     return base * (1 + slow + fast + tick);
 }
 
@@ -72,10 +72,10 @@ function roundValue(value, digits) {
     return Math.round(value * factor) / factor;
 }
 
-function barAt(symbol, time) {
+function barAt(symbol, time, timeframe = '5m') {
     const { digits } = spec(symbol);
     const open = priceAt(symbol, time);
-    const close = priceAt(time + timeframeMs(spec(symbol).type === 'crypto' ? '5m' : '5m', time));
+    const close = priceAt(symbol, time + timeframeMs(timeframe));
     const spread = Math.max(open, close) * (0.0002 + 0.0004 * noise(time / 60000 + 3));
     return {
         time,
@@ -120,9 +120,9 @@ export function makeAdapter() {
             const ms = timeframeMs(active.timeframe);
             const bucket = Math.floor(now / ms) * ms;
             if (active.lastTime !== null && bucket !== active.lastTime) {
-                emit('bar', { bar: barAt(active.symbol, bucket), closed: true });
+                emit('bar', { bar: barAt(active.symbol, bucket, active.timeframe), closed: true });
             }
-            emit('bar', { bar: barAt(active.symbol, bucket), closed: false });
+            emit('bar', { bar: barAt(active.symbol, bucket, active.timeframe), closed: false });
             active.lastTime = bucket;
         }, 1000);
     };
@@ -223,7 +223,9 @@ export function makeAdapter() {
         // connect: inicia la emisión de velas cada segundo
         connect(config) {
             log('connect')(config);
-            startLive(config.symbol, config.timeframe);
+            // Emitir en el siguiente tick: el chart registra su listener
+            // de connectionChange justo después de llamar a connect().
+            setTimeout(() => startLive(config.symbol, config.timeframe), 0);
             return Promise.resolve();
         },
 
@@ -244,7 +246,7 @@ function barsEndingAt(symbol, timeframe, end, count) {
     const last = Math.floor(end / ms) * ms;
     const bars = [];
     for (let i = Math.max(0, Math.floor(count)) - 1; i >= 0; i--) {
-        bars.push(barAt(symbol, timeframe, last - i * ms));
+        bars.push(barAt(symbol, last - i * ms, timeframe));
     }
     return bars;
 }
@@ -254,7 +256,7 @@ function barsBefore(symbol, timeframe, before, count) {
     const last = Math.floor((Number(before) - 1) / ms) * ms;
     const bars = [];
     for (let i = Math.max(0, Math.floor(count)) - 1; i >= 0; i--) {
-        bars.push(barAt(symbol, timeframe, last - i * ms));
+        bars.push(barAt(symbol, last - i * ms, timeframe));
     }
     return bars;
 }
