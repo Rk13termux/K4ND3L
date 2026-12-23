@@ -1,5 +1,9 @@
-// bridge/routes/candles.mjs — Endpoint GET /api/candles
-import { getCandles } from '../sources/synthetic.mjs';
+// bridge/routes/candles.mjs — GET /api/candles
+// Sirve velas reales del EA si existen. Si el EA está online pero aún no hay
+// datos, se suscribe y se le piden las velas (el chart reintenta). Sin EA,
+// usa el generador sintético.
+import { getCandles, hasCandles, isOnline, ensureSubscription, refreshSubscriptions } from '../ea-state.mjs';
+import { getCandles as getSynthetic } from '../sources/synthetic.mjs';
 
 export function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
@@ -9,10 +13,26 @@ export function handle(req, res) {
   const before = url.searchParams.get('before');
 
   try {
-    const candles = getCandles(symbol, timeframe, count, before);
-    // Devolver DESCENDENTES (más reciente primero) - ya lo están
+    let candles;
+    let source;
+
+    if (hasCandles(symbol, timeframe)) {
+      candles = getCandles(symbol, timeframe, count, before);
+      source = 'ea';
+    } else {
+      if (isOnline()) {
+        // Pedir al EA las velas de este símbolo/timeframe
+        ensureSubscription(symbol, timeframe);
+        refreshSubscriptions(0, 500);
+      }
+      // Relleno inmediato: sintéticas mientras el EA responde. En cuanto
+      // haya velas reales en la BD, estas tienen prioridad.
+      candles = getSynthetic(symbol, timeframe, count, before);
+      source = isOnline() ? 'synthetic-pending' : 'synthetic';
+    }
+
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ candles }));
+    res.end(JSON.stringify({ candles, source }));
   } catch (err) {
     res.writeHead(500, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: err.message }));

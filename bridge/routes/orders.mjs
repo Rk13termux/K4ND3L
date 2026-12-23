@@ -2,6 +2,18 @@
 import { db } from '../db.mjs';
 import { validateOrder } from '../validate.mjs';
 import { checkDuplicateClientOrderId } from '../validate.mjs';
+import { getTick } from '../sources/synthetic.mjs';
+import { isOnline, queueCommand } from '../ea-state.mjs';
+
+// Extraer el símbolo de la query string de la petición
+function symbolFromReq(req, fallback = 'EURUSD') {
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    return url.searchParams.get('symbol') || fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
 
 // POST /api/orders
 export async function handlePost(req, order) {
@@ -28,6 +40,7 @@ export async function handlePost(req, order) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const timestamp = Date.now();
+  const eaOnline = isOnline();
   stmt.run(
     order.client_order_id,
     order.symbol,
@@ -37,12 +50,29 @@ export async function handlePost(req, order) {
     order.price || 0,
     order.sl || 0,
     order.tp || 0,
-    'pending',
+    eaOnline ? 'sent' : 'pending',
     timestamp
   );
-  stmt.finalize();
 
-  // Simular latencia de 300 ms y insertar fill sintético
+  // Con MT5 conectado: encolar la orden para el EA (incluye SL/TP)
+  if (eaOnline) {
+    const seq = queueCommand('orderPlace', {
+      clientOrderId: order.client_order_id,
+      symbol: order.symbol,
+      side: order.side,
+      type: order.type,
+      volume: order.volume,
+      price: order.price || 0,
+      sl: order.sl || 0,
+      tp: order.tp || 0,
+    });
+    return {
+      status: 201,
+      body: JSON.stringify({ orderId: order.client_order_id, status: 'sent_to_mt5', seq }),
+    };
+  }
+
+  // Sin MT5: modo demo, simular latencia de 300 ms e insertar fill sintético
   setTimeout(() => {
     const fillId = `fill_${order.client_order_id}_${Date.now()}`;
     const fillStmt = db.prepare(`
@@ -58,7 +88,6 @@ export async function handlePost(req, order) {
       order.price,
       timestamp + 300
     );
-    fillStmt.finalize();
 
     // Actualizar cuenta
     updateAccount(timestamp + 300);
@@ -68,9 +97,9 @@ export async function handlePost(req, order) {
 }
 
 // GET /api/orders
-export async function handleGetOrders(req, symbol) {
+export async function handleGetOrders(req) {
   try {
-    const sym = symbol || 'EURUSD';
+    const sym = symbolFromReq(req);
     const stmt = db.prepare(`SELECT * FROM orders WHERE symbol = ? ORDER BY timestamp DESC LIMIT 100`);
     const orders = stmt.all(sym);
     return { status: 200, body: JSON.stringify({ orders }) };
@@ -79,12 +108,14 @@ export async function handleGetOrders(req, symbol) {
   }
 }
 
-// GET /api/positions
-export async function handleGetPositions(req, symbol) {
+// GET /api/positions[?symbol=]
+export async function handleGetPositions(req) {
   try {
-    const sym = symbol || 'EURUSD';
-    const stmt = db.prepare(`SELECT * FROM positions WHERE symbol = ? ORDER BY timestamp DESC LIMIT 100`);
-    const positions = stmt.all(sym);
+    const sym = symbolFromReq(req, '');
+    const stmt = sym
+      ? db.prepare(`SELECT * FROM positions WHERE symbol = ? ORDER BY timestamp DESC LIMIT 100`)
+      : db.prepare(`SELECT * FROM positions ORDER BY timestamp DESC LIMIT 100`);
+    const positions = sym ? stmt.all(sym) : stmt.all();
     return { status: 200, body: JSON.stringify({ positions }) };
   } catch (err) {
     return { status: 500, body: JSON.stringify({ error: err.message }) };
@@ -102,9 +133,9 @@ export async function handleGetAccount(req) {
   }
 }
 
-export function handleBidAsk(req, symbol) {
+export function handleBidAsk(req) {
   try {
-    const tick = getTick(symbol || 'EURUSD');
+    const tick = getTick(symbolFromReq(req));
     return { status: 200, body: JSON.stringify({ bid: tick.bid, ask: tick.ask }) };
   } catch (err) {
     return { status: 500, body: JSON.stringify({ error: err.message }) };
@@ -141,7 +172,6 @@ export async function handleClosePosition(req, id, volume) {
     // Insertar fill
     const fillStmt = db.prepare(`INSERT INTO fills (fill_id, position_id, symbol, side, volume, price, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)`);
     fillStmt.run(`close_${id}`, id, 'EURUSD', 'buy', volume || 0, 0, Date.now());
-    fillStmt.finalize();
     return { status: 200, body: JSON.stringify({ closed: true }) };
   } catch (err) {
     return { status: 500, body: JSON.stringify({ error: err.message }) };
@@ -150,5 +180,5 @@ export async function handleClosePosition(req, id, volume) {
 
 function updateAccount(timestamp) {
   const stmt = db.prepare(`UPDATE account SET balance = balance - 10, equity = equity - 5, free_margin = free_margin - 2, margin_level = free_margin / balance * 100 WHERE id = 1`);
-  stmt.run(timestamp);
+  stmt.run();
 }

@@ -2,7 +2,6 @@
 // Levanta en 127.0.0.1:8100, CORS + endpoints de datos y ejecución.
 
 import http from 'http';
-import betterSqlite3 from 'better-sqlite3';
 import * as candleRoutes from './routes/candles.mjs';
 import * as symbolRoutes from './routes/symbol.mjs';
 import * as quotesRoutes from './routes/quotes.mjs';
@@ -11,47 +10,28 @@ import * as eaPollRoutes from './routes/ea_poll.mjs';
 import * as eaResultRoutes from './routes/ea_result.mjs';
 import * as eaRatesRoutes from './routes/ea_rates.mjs';
 import * as eaSymbolsRoutes from './routes/ea_symbols.mjs';
+import { touchHeartbeat, storeAccount, replacePositions, replaceOrders, refreshSubscriptions, queueCommand, isOnline } from './ea-state.mjs';
+import { db as sharedDb } from './db.mjs';
 
-// Base de datos SQLite compartida
-const db = new betterSqlite3(':memory:');
-db.pragma('journal_mode = WAL');
-db.pragma('synchronous = NORMAL');
-
-// Tablas básicas
-db.exec(`
-  CREATE TABLE IF NOT EXISTS symbols (symbol TEXT PRIMARY KEY, description TEXT);
-  CREATE TABLE IF NOT EXISTS candles (symbol TEXT NOT NULL, timeframe TEXT NOT NULL, time INTEGER NOT NULL, open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL, close REAL NOT NULL, volume INTEGER NOT NULL, PRIMARY KEY (symbol, timeframe, time));
-  CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, client_order_id TEXT UNIQUE, symbol TEXT, side TEXT, type TEXT, volume REAL, price REAL, status TEXT, timestamp INTEGER);
-  CREATE TABLE IF NOT EXISTS account (id INTEGER PRIMARY KEY DEFAULT 1, balance REAL DEFAULT 10000, equity REAL DEFAULT 10000, free_margin REAL DEFAULT 9900, margin_level REAL DEFAULT 0, timestamp INTEGER);
-`);
-
-// Insertar símbolos seed
-function insertSymbol(s) { db.exec(`INSERT OR REPLACE INTO symbols (symbol, description) VALUES ('${s}', '${s}')`); }
-['EURUSD', 'GBPUSD', 'XAUUSD'].forEach(insertSymbol);
-
-// Insertar velas de ejemplo
-const bases = { EURUSD: 1.085, GBPUSD: 1.27, XAUUSD: 2650 };
-const points = { EURUSD: 0.00001, GBPUSD: 0.00001, XAUUSD: 0.01 };
-const tfMap = { '1m': 60000, '5m': 300000, '15m': 900000, '1h': 3600000, '4h': 14400000, '1d': 86400000 };
-for (const [symbol, base] of Object.entries(bases)) {
-  for (const [tf, ms] of Object.entries(tfMap)) {
-    for (let i = 0; i < 10; i++) {
-      const t = Date.now() - (10 - i) * ms;
-      const price = base + (Math.random() - 0.5) * points[symbol] * 2;
-      db.exec(`INSERT OR IGNORE INTO candles (symbol, timeframe, time, open, high, low, close, volume) VALUES ('${symbol}', '${tf}', ${t}, ${price}, ${price + points[symbol]}, ${price - points[symbol]}, ${price}, ${100 + i})`);
-    }
-  }
-}
-db.exec(`INSERT OR REPLACE INTO account (id, balance, equity, free_margin, margin_level, timestamp) VALUES (1, 10000, 10000, 9900, 0, ${Date.now()})`);
+// La base de datos es la compartida de ./db.mjs (archivo SQLite persistente).
 
 // Rutas GET
 const getRoutes = {
   '/api/symbol': symbolRoutes.handle,
+  '/api/symbols': eaSymbolsRoutes.handle,
   '/api/candles': candleRoutes.handle,
   '/api/bidask': ordersRoutes.handleBidAsk,
   '/api/account': ordersRoutes.handleGetAccount,
   '/api/positions': ordersRoutes.handleGetPositions,
   '/api/orders-get': ordersRoutes.handleGetOrders,
+  '/api/ea/poll': eaPollRoutes.handle,
+  '/api/ea/rates': eaRatesRoutes.handle,
+  '/api/ea/symbols': eaSymbolsRoutes.handle,
+  '/api/ea/commands': (req, res) => {
+    const rows = sharedDb.prepare(`SELECT seq, cmd, substr(args,1,80) AS args, status, retcode, delivered, processed, volume FROM ea_commands ORDER BY seq DESC LIMIT 15`).all();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ commands: rows }));
+  },
 };
 
 // Rutas POST
@@ -59,11 +39,22 @@ const postRoutes = {
   '/api/orders': ordersRoutes.handlePost,
   '/api/ea/result': eaResultRoutes.handle,
   '/api/ea/poll': eaPollRoutes.handle,
-  '/api/ea/rates': eaRatesRoutes.handle,
-  '/api/ea/symbols': eaSymbolsRoutes.handle,
+  '/api/ea/rates': eaRatesRoutes.handlePost,
+  '/api/ea/symbols': eaSymbolsRoutes.handlePost,
+  '/api/ea/command': (req, body) => {
+    try {
+      const { cmd, args } = JSON.parse(body || '{}');
+      if (!cmd) return { status: 400, body: JSON.stringify({ error: 'Falta cmd' }) };
+      const seq = queueCommand(cmd, args || {});
+      return { status: 200, body: JSON.stringify({ ok: true, seq }) };
+    } catch (err) {
+      return { status: 400, body: JSON.stringify({ error: err.message }) };
+    }
+  },
 };
 
 // WebSocket handler
+let lastSymbolsRequest = 0;
 function handleQuotesWS(req, res) {
   res.writeHead(101, { 'Upgrade': 'websocket' });
   res.end();
@@ -79,6 +70,9 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const pathname = url.pathname;
 
+  // Traza de peticiones para diagnóstico (EA / chart / probes)
+  console.log(new Date().toISOString(), req.method, pathname);
+
   // OPTIONS preflight
   if (req.method === 'OPTIONS') {
     res.writeHead(200);
@@ -86,11 +80,38 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // Heartbeat
+  // Heartbeat: el EA envía cuenta, posiciones y órdenes
   if (pathname === '/api/ea/heartbeat') {
-    global.lastHeartbeat = Date.now();
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        try {
+          const data = JSON.parse(body || '{}');
+          touchHeartbeat();
+          // Pedir el catálogo de símbolos como mucho una vez por minuto
+          if (Date.now() - lastSymbolsRequest > 60000) {
+            lastSymbolsRequest = Date.now();
+            queueCommand('getSymbols', {});
+          }
+          storeAccount(data.account);
+          replacePositions(data.positions);
+          replaceOrders(data.orders);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, timestamp: Date.now(), online: true }));
+        } catch (err) {
+          // Aún con payload inválido, el EA está vivo
+          console.log('HB parse error:', err.message, 'body:', body.slice(0, 300));
+          touchHeartbeat();
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, timestamp: Date.now(), warning: err.message }));
+        }
+      });
+      return;
+    }
+    touchHeartbeat();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, timestamp: global.lastHeartbeat }));
+    res.end(JSON.stringify({ ok: true, timestamp: Date.now(), online: true }));
     return;
   }
 
@@ -102,7 +123,26 @@ const server = http.createServer((req, res) => {
     }
     const handler = getRoutes[pathname];
     if (handler) {
-      handler(req, res);
+      // Las rutas pueden escribir en res directamente (candles, symbol)
+      // o devolver {status, body} (orders, account, ea/poll). Soportar ambas,
+      // incluyendo handlers asíncronos.
+      Promise.resolve()
+        .then(() => handler(req, res))
+        .then((result) => {
+          if (res.headersSent || res.writableEnded) return;
+          if (result && typeof result === 'object' && 'status' in result) {
+            res.writeHead(result.status || 200, { 'Content-Type': 'application/json' });
+            res.end(result.body || '');
+          } else {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end('');
+          }
+        })
+        .catch((err) => {
+          if (res.headersSent) return;
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: err.message }));
+        });
     } else if (pathname === '/api/quotes') {
       handleQuotesWS(req, res);
     } else {
@@ -114,36 +154,52 @@ const server = http.createServer((req, res) => {
 
   // POST routes
   if (req.method === 'POST') {
+    if (pathname === '/log') {
+      // Receptor de trazas de las sondas del chart (formato #n nombre args)
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        console.log('LOG:', body);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      return;
+    }
     if (pathname === '/api/orders') {
       // Ler corpo
       let body = '';
       req.on('data', chunk => { body += chunk; });
       req.on('end', () => {
+        let order;
         try {
-          const order = JSON.parse(body);
-          const result = ordersRoutes.handlePost(req, order);
-          res.writeHead(result.status || 200, { 'Content-Type': 'application/json' });
-          res.end(result.body || JSON.stringify({ ok: true }));
+          order = JSON.parse(body);
         } catch (err) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: err.message }));
+          return;
         }
+        Promise.resolve(ordersRoutes.handlePost(req, order))
+          .then((result) => {
+            res.writeHead(result.status || 200, { 'Content-Type': 'application/json' });
+            res.end(result.body || JSON.stringify({ ok: true }));
+          })
+          .catch((err) => {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: err.message }));
+          });
       });
       return;
     }
     if (pathname === '/api/ea/result') {
-      let body = '';
-      req.on('data', chunk => { body += chunk; });
-      req.on('end', () => {
-        try {
-          const result = eaResultRoutes.handle(req);
+      Promise.resolve(eaResultRoutes.handle(req))
+        .then((result) => {
           res.writeHead(result.status || 200, { 'Content-Type': 'application/json' });
           res.end(result.body || JSON.stringify({ ok: true }));
-        } catch (err) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: err.message }));
-        }
-      });
+        })
+        .catch((err) => {
+          res.writeHead(err.status || 400, { 'Content-Type': 'application/json' });
+          res.end(err.body || JSON.stringify({ error: err.message }));
+        });
       return;
     }
     const handler = postRoutes[pathname];
@@ -151,14 +207,15 @@ const server = http.createServer((req, res) => {
       let body = '';
       req.on('data', chunk => { body += chunk; });
       req.on('end', () => {
-        try {
-          const result = handler(req, body);
-          res.writeHead(result.status || 200, { 'Content-Type': 'application/json' });
-          res.end(result.body || JSON.stringify({ ok: true }));
-        } catch (err) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: err.message }));
-        }
+        Promise.resolve(handler(req, body))
+          .then((result) => {
+            res.writeHead(result.status || 200, { 'Content-Type': 'application/json' });
+            res.end(result.body || JSON.stringify({ ok: true }));
+          })
+          .catch((err) => {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: err.message }));
+          });
       });
       return;
     }
@@ -178,15 +235,10 @@ const server = http.createServer((req, res) => {
   res.end('Not found');
 });
 
-// Heartbeat global
-global.lastHeartbeat = 0;
+// Mantiene las velas de las suscripciones activas al día (datos en vivo)
 setInterval(() => {
-  const now = Date.now();
-  if (now - global.lastHeartbeat > 15000) {
-    console.log('Sem heartbeat >15s');
-    global.lastHeartbeat = now;
-  }
-}, 5000);
+  try { refreshSubscriptions(2000, 500); } catch (err) { console.log('refresh error:', err.message); }
+}, 2000);
 
 // Iniciar servidor
 const PORT = 8100;

@@ -51,7 +51,9 @@ export function validateOrder({ symbol, side, type, volume, price, sl, tp }) {
         message: `Volume fuera de rango: ${volume}. Debe ser ≥ ${VOLUME_MIN} y ≤ ${VOLUME_MAX}`,
       });
     }
-    if (volume % VOLUME_STEP !== 0) {
+    // Comprobar múltiplo del step evitando errores de coma flotante
+    const steps = volume / VOLUME_STEP;
+    if (Math.abs(steps - Math.round(steps)) > 1e-9) {
       errors.push({
         code: INVALID_VOLUME,
         message: `Volume no múltiplo de ${VOLUME_STEP}: ${volume}`,
@@ -117,10 +119,77 @@ export function validateHeartbeat({ account, positions, orders }) {
   return errors;
 }
 
+// ==========================================
+// MAAPPING RETCODE MT5 - Para compatibilidad EA
+// ==========================================
+
+/**
+ * Mapea los retcode de MT5 a mensajes del bridge
+ * 10009 = OK, 10016 = stops cerca, 10018 = mercado cerrado, 10027 = error
+ */
+const MT5_RETCODE_MAP = {
+  0: 'ORDER_ACCEPTED',      // Order accepted
+  10009: 'ORDER_ACCEPTED',  // Order placed OK
+  10016: 'STOPS_TOO_CLOSE', // Stops too close to current price
+  10018: 'MARKET_CLOSED',   // Market closed
+  10027: 'TRADE_DISABLED',  // Auto trading disabled or symbol wrong
+  10004: 'QUOTE_REQUOTE',   // Quote change
+  10013: 'TERMINAL_BUSY',   // Terminal busy
+  10014: 'QUOTES_UNAVAIL',  // Quotes unavailable
+};
+
+/**
+ * Convierte un retcode MT5 al formato que espera el bridge
+ * @param {number} retcode - Código de retorno de MT5
+ * @returns {string} - Nombre del estado
+ */
+function mapMt5Retcode(retcode) {
+  return MT5_RETCODE_MAP[retcode] || `MT5_UNKNOWN_${retcode}`;
+}
+
+/**
+ * Valida una orden según las reglas MT5
+ * @param {object} order - Datos de la orden
+ * @returns {object} - { ok: boolean, retcode?: number, error?: string }
+ */
+function validateOrderMt5(order) {
+  // Verificar símbolo
+  if (!order.symbol || order.symbol === '') {
+    return { ok: false, retcode: 10006, error: 'SYMBOL_NOT_DEFINED' };
+  }
+
+  // Verificar volumen
+  if (!order.volume || order.volume <= 0) {
+    return { ok: false, retcode: 10011, error: 'INVALID_VOLUME' };
+  }
+
+  // Verificar lado
+  if (!order.side || (order.side !== 'buy' && order.side !== 'sell')) {
+    return { ok: false, retcode: 10005, error: 'INVALID_SIDE' };
+  }
+
+  // Verificar tipo
+  if (!order.type) {
+    return { ok: false, retcode: 10003, error: 'INVALID_TYPE' };
+  }
+
+  // Verificar precio para tipos que lo requieren
+  if (order.type === 'limit' && (!order.price || order.price <= 0)) {
+    return { ok: false, retcode: 10007, error: 'MISSING_PRICE' };
+  }
+
+  // Si todo pasa
+  return { ok: true, retcode: 10009 };
+}
+
 // Verificar clientOrderId duplicado usando la BD
 export async function checkDuplicateClientOrderId(clientOrderId) {
   const row = db.prepare(`SELECT client_order_id FROM orders WHERE client_order_id = ?`).get(clientOrderId);
   return row !== undefined;
 }
 
+// Exportar nuevas funciones para usar en routes
+export { mapMt5Retcode, validateOrderMt5 };
+
+// Exportar constantes originales
 export { INVALID_SIDE, INVALID_TYPE, INVALID_VOLUME, MISSING_PRICE, INVALID_STOPS, UNKNOWN_SYMBOL, DUPLICATE_CLIENT_ORDER_ID };
