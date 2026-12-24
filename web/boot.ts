@@ -8,6 +8,7 @@ import { makeMt5Adapter } from './mt5-adapter.js?v=6';
 import { makeExec } from './probe-exec.js';
 import { makeMt5Exec } from './mt5-exec.js?v=8';
 import { initPositionsPanel } from './positions-panel.js?v=4';
+import { applyK4nd3lTheme } from './theme.js?v=1';
 
 const LOG_URL = 'http://127.0.0.1:8100/log';
 let seq = 0;
@@ -74,6 +75,9 @@ log('adapterSurface', Object.keys(adapter).sort());
 log('execSurface', Object.keys(exec).sort());
 
 const host = new Host(container, options);
+
+// Paleta K4ND3L: fondo negro, relieve morado, texto blanco.
+applyK4nd3lTheme();
 
 // Expone el chart para la consola del driver
 window.__tc = host.getChart();

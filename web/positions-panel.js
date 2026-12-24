@@ -17,21 +17,21 @@ function ensureStyle() {
     .tcwp-root { display: flex; flex-direction: column; height: 100%; min-height: 0; }
     .tcwp-list { overflow-y: auto; padding: 6px; flex: 1; min-height: 0; }
     .tcwp-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px;
-      padding: 8px; border-radius: 8px; margin-bottom: 4px; background: rgba(255,255,255,.03); }
+      padding: 8px; border-radius: 8px; margin-bottom: 4px; background: transparent; }
     .tcwp-sym { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .tcwp-meta { color: #7d8590; font-size: 11px; grid-column: 1 / -1; }
+    .tcwp-meta { color: #ffffff; font-size: 11px; grid-column: 1 / -1; }
     .tcwp-pnl.up { color: #26a69a; } .tcwp-pnl.down { color: #ef5350; }
     .tcwp-fields { display: flex; gap: 6px; align-items: center; grid-column: 1 / -1; }
-    .tcwp-fields input { flex: 1; min-width: 0; padding: 4px 6px; background: rgba(0,0,0,.25);
-      color: inherit; border: 1px solid rgba(255,255,255,.12); border-radius: 6px; outline: none; font-size: 12px; }
-    .tcwp-fields input:focus { border-color: rgba(255,255,255,.35); }
-    .tcwp-btn { padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,.12);
-      background: rgba(255,255,255,.04); color: inherit; cursor: pointer; font-size: 12px; }
-    .tcwp-btn:hover { border-color: rgba(255,255,255,.35); }
-    .tcwp-btn.apply:hover { color: #22c55e; border-color: #22c55e; }
-    .tcwp-btn.close:hover { color: #ef4444; border-color: #ef4444; }
-    .tcwp-msg { color: #7d8590; padding: 2px 10px; min-height: 16px; font-size: 11px; }
-    .tcwp-empty { padding: 10px; color: #7d8590; }
+    .tcwp-fields input { flex: 1; min-width: 0; padding: 4px 6px; background: #1a1a1a;
+      color: inherit; border: 1px solid rgba(255,255,255,.2); border-radius: 6px; outline: none; font-size: 12px; }
+    .tcwp-fields input:focus { border-color: #003399; }
+    .tcwp-btn { padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,.2);
+      background: transparent; color: inherit; cursor: pointer; font-size: 12px; }
+    .tcwp-btn:hover { border-color: #003399; }
+    .tcwp-btn.apply:hover { color: #ffffff; border-color: #003399; }
+    .tcwp-btn.close:hover { color: #ffffff; border-color: #003399; }
+    .tcwp-msg { color: #ffffff; padding: 2px 10px; min-height: 16px; font-size: 11px; }
+    .tcwp-empty { padding: 10px; color: #ffffff; }
     `;
     document.head.appendChild(style);
 }
