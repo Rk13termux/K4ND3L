@@ -7,7 +7,7 @@ import { makeAdapter } from './probe-adapter.js';
 import { makeMt5Adapter } from './mt5-adapter.js?v=6';
 import { makeExec } from './probe-exec.js';
 import { makeMt5Exec } from './mt5-exec.js?v=8';
-import { initPositionsPanel } from './positions-panel.js?v=3';
+import { initPositionsPanel } from './positions-panel.js?v=4';
 
 const LOG_URL = 'http://127.0.0.1:8100/log';
 let seq = 0;

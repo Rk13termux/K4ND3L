@@ -1,20 +1,21 @@
-// web/positions-panel.js — Panel de posiciones integrado en la barra lateral.
-// Usa la estructura y clases nativas del dock (.tcw-dock-panel > .tcw-dock-page)
-// para que se vea como una página más del host, con SL/TP editables y cierre.
-import { addDockButton, ICONS } from './dock.js';
+// web/positions-panel.js — Panel de posiciones registrado como página del dock del host.
+// Se registra con host.addDockPage, así que al pulsar "Posiciones" en la barra
+// lateral el dock se expanda mostrando el contenido de Posiciones,
+// igual que Watchlist, Price alerts, Data window, etc.
+// El host aporta el cabezal de la página (título "Posiciones" y botón cerrar).
 
 const STYLE_ID = 'tcwp-style';
+
+// Icono del botón de la barra (mismo que el de la posición).
+const POSITIONS_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" class="tc-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="7" width="17" height="13" rx="2"></rect><path d="M8.5 7V5.5a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2V7M3.5 12.5h17"></path></svg>`;
 
 function ensureStyle() {
     if (document.getElementById(STYLE_ID)) return;
     const style = document.createElement('style');
     style.id = STYLE_ID;
     style.textContent = `
-    .tcwp-host { position: fixed; top: 41px; right: 43px; bottom: 41px; width: 263px;
-      z-index: 2147482000; display: none; pointer-events: none; }
-    .tcwp-host.open { display: block; }
-    .tcwp-host > .tcw-dock-panel { height: 100%; pointer-events: auto; }
-    .tcwp-list { overflow-y: auto; padding: 6px; flex: 1; }
+    .tcwp-root { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+    .tcwp-list { overflow-y: auto; padding: 6px; flex: 1; min-height: 0; }
     .tcwp-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px;
       padding: 8px; border-radius: 8px; margin-bottom: 4px; background: rgba(255,255,255,.03); }
     .tcwp-sym { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -49,26 +50,17 @@ async function sendCommand(cmd, args) {
     }
 }
 
-const CLOSE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" class="tc-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 6L18 18M18 6L6 18"></path></svg>`;
-
 export function initPositionsPanel() {
     ensureStyle();
 
+    // Contenido del panel. El host (addDockPage) añade el cabezal
+    // (título "Posiciones" y botón cerrar) al envolver este elemento.
     const root = document.createElement('div');
-    root.className = 'tcwp-host';
+    root.className = 'tcwp-root';
     root.innerHTML = `
-      <div class="tcw-dock-panel">
-        <div class="tcw-dock-page tcwp-page">
-          <div class="tcw-alerts-header">
-            <span>Posiciones</span>
-            <button class="tcw-alerts-close" type="button" aria-label="Cerrar posiciones">${CLOSE_SVG}</button>
-          </div>
-          <div class="tcwp-msg"></div>
-          <div class="tcwp-list"><div class="tcwp-empty">Cargando…</div></div>
-        </div>
-      </div>
+      <div class="tcwp-msg"></div>
+      <div class="tcwp-list"><div class="tcwp-empty">Cargando…</div></div>
     `;
-    document.body.appendChild(root);
 
     const listEl = root.querySelector('.tcwp-list');
     const msgEl = root.querySelector('.tcwp-msg');
@@ -122,24 +114,27 @@ export function initPositionsPanel() {
         }
     };
 
-    // Botón en la barra lateral, con el mismo estilo que las opciones nativas
-    addDockButton({
-        icon: ICONS.positions,
-        label: 'Posiciones',
-        onClick: (btn, setActive) => {
-            const open = root.classList.toggle('open');
-            setActive(open);
-            if (open) render();
-        },
-    });
-    root.querySelector('.tcw-alerts-close').addEventListener('click', () => {
-        root.classList.remove('open');
-        document.querySelector('.tcw-dock-btn[data-tcw-custom="Posiciones"]')?.setAttribute('aria-pressed', 'false');
-    });
+    // Registrar la página en el dock del host: el host crea el botón
+    // "Posiciones" en la barra y, al pulsarlo, expande el panel del dock
+    // mostrando este contenido, igual que las opciones nativas.
+    const host = window.__host;
+    if (host && typeof host.addDockPage === 'function') {
+        const iconWrap = document.createElement('div');
+        iconWrap.innerHTML = POSITIONS_ICON_SVG;
+        host.addDockPage({
+            id: 'positions',
+            label: 'Posiciones',
+            icon: iconWrap.firstElementChild,
+            element: root,
+            onShow: () => { render(); },
+        });
+    }
 
-    // Refresco periódico mientras el panel está abierto
+    // Refresco periódico mientras la página está abierta
     setInterval(() => {
-        if (root.classList.contains('open')) render();
+        try {
+            if (window.__host?.getOpenPanel?.() === 'positions') render();
+        } catch (_) {}
     }, 5000);
 
     window.__positionsPanel = { render, send: sendCommand };
