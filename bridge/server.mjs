@@ -10,6 +10,7 @@ import * as eaPollRoutes from './routes/ea_poll.mjs';
 import * as eaResultRoutes from './routes/ea_result.mjs';
 import * as eaRatesRoutes from './routes/ea_rates.mjs';
 import * as eaSymbolsRoutes from './routes/ea_symbols.mjs';
+import * as aiRoutes from './routes/ai.mjs';
 import { touchHeartbeat, storeAccount, replacePositions, replaceOrders, refreshSubscriptions, queueCommand, isOnline } from './ea-state.mjs';
 import { db as sharedDb } from './db.mjs';
 
@@ -51,6 +52,7 @@ const postRoutes = {
       return { status: 400, body: JSON.stringify({ error: err.message }) };
     }
   },
+  '/api/ai/chat': aiRoutes.handleChat,
 };
 
 // WebSocket handler
