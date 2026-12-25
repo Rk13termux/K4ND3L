@@ -9,6 +9,7 @@ import { makeExec } from './probe-exec.js';
 import { makeMt5Exec } from './mt5-exec.js?v=8';
 import { initPositionsPanel } from './positions-panel.js?v=4';
 import { applyK4nd3lTheme } from './theme.js?v=1';
+import { initAiChat } from './ai-chat.js?v=7';
 
 const LOG_URL = 'http://127.0.0.1:8100/log';
 let seq = 0;
@@ -127,6 +128,13 @@ setInterval(() => {
 
 // Panel de posiciones: SL/TP editables y cierre directo contra MT5.
 initPositionsPanel();
+
+// Chat de análisis con IA (Omniroute + gpt-4o-mini)
+try {
+  initAiChat();
+} catch (err) {
+  log('ai:init:error', String(err?.message ?? err));
+}
 
 log('ready', { symbol: host.state?.symbol, timeframe: host.state?.timeframe });
 
